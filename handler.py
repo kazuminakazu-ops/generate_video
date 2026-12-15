@@ -12,6 +12,7 @@ import binascii # Base64 에러 처리를 위해 import
 import subprocess
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 # 로깅 설정
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -78,10 +79,10 @@ def download_file_from_url(url, output_path):
 
 LORA_LOCAL_DIR = "/ComfyUI/models/loras"
 
-def resolve_lora(value):
-    """LoRA指定がURLまたはhf:記法ならローカルへダウンロードし、ファイル名だけを返す。ファイル名ならそのまま返す。"""
-    if not value:
-        return value
+def lora_download_target(value):
+    """LoRA指定がURLまたはhf:記法なら (ダウンロードURL, ファイル名) を返す。それ以外はNone。"""
+    if not value or not isinstance(value, str):
+        return None
     url = None
     if value.startswith("http://") or value.startswith("https://"):
         url = value
@@ -93,16 +94,54 @@ def resolve_lora(value):
             filepath = parts[2]
             url = f"https://huggingface.co/{repo}/resolve/main/{filepath}"
     if url is None:
-        return value
+        return None
     filename = os.path.basename(urllib.parse.urlparse(url).path)
+    return url, filename
+
+def download_lora_file(url, filename):
+    """LoRAファイルをローカルへダウンロードする。既にあれば何もしない。"""
     dest = os.path.join(LORA_LOCAL_DIR, filename)
     if os.path.exists(dest) and os.path.getsize(dest) > 0:
         logger.info(f"LoRA cache hit: {filename}")
         return filename
     os.makedirs(LORA_LOCAL_DIR, exist_ok=True)
-    download_file_from_url(url, dest)
+    tmp_dest = dest + ".part"
+    try:
+        download_file_from_url(url, tmp_dest)
+        os.replace(tmp_dest, dest)
+    except Exception:
+        if os.path.exists(tmp_dest):
+            os.remove(tmp_dest)
+        raise
     logger.info(f"LoRA downloaded: {url} -> {dest}")
     return filename
+
+def resolve_lora(value):
+    """LoRA指定がURLまたはhf:記法ならローカルへダウンロードし、ファイル名だけを返す。ファイル名ならそのまま返す。"""
+    target = lora_download_target(value)
+    if target is None:
+        return value
+    return download_lora_file(target[0], target[1])
+
+def prefetch_loras(values):
+    """ジョブで使うLoRAファイルをまとめて並列ダウンロードする。"""
+    targets = {}
+    for value in values:
+        target = lora_download_target(value)
+        if target is not None:
+            targets.setdefault(target[1], target)
+    if not targets:
+        return
+    logger.info(f"Prefetching {len(targets)} LoRA files in parallel")
+    started_at = time.time()
+    with ThreadPoolExecutor(max_workers=min(8, len(targets))) as executor:
+        futures = [
+            executor.submit(download_lora_file, url, filename)
+            for url, filename in targets.values()
+        ]
+        for future in as_completed(futures):
+            future.result()
+    logger.info(f"LoRA prefetch finished in {time.time() - started_at:.1f}s")
 
 def save_base64_to_file(base64_data, temp_dir, output_filename):
     """Base64 데이터를 파일로 저장하는 함수"""
@@ -220,7 +259,14 @@ def handler(job):
     if lora_count > len(lora_pairs):
         logger.warning(f"LoRA 개수가 {len(lora_pairs)}개입니다. 최대 4개까지만 지원됩니다. 처음 4개만 사용합니다.")
         lora_pairs = lora_pairs[:4]
-    
+
+    # LoRAファイルを先に並列ダウンロードしておく（適用ループではキャッシュヒットになる）
+    prefetch_loras([
+        value
+        for lora_pair in lora_pairs
+        for value in (lora_pair.get("high"), lora_pair.get("low"))
+    ])
+
     # 워크플로우 파일 선택 (end_image_*가 있으면 FLF2V 워크플로 사용)
     workflow_file = "/new_Wan22_flf2v_api.json" if end_image_path_local else "/new_Wan22_api.json"
     logger.info(f"Using {'FLF2V' if end_image_path_local else 'single'} workflow with {lora_count} LoRA pairs")
