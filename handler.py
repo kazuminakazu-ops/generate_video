@@ -134,7 +134,7 @@ def prefetch_loras(values):
         return
     logger.info(f"Prefetching {len(targets)} LoRA files in parallel")
     started_at = time.time()
-    with ThreadPoolExecutor(max_workers=min(8, len(targets))) as executor:
+    with ThreadPoolExecutor(max_workers=min(16, len(targets))) as executor:
         futures = [
             executor.submit(download_lora_file, url, filename)
             for url, filename in targets.values()
@@ -254,11 +254,11 @@ def handler(job):
     # LoRA 설정 확인 - 배열로 받아서 처리
     lora_pairs = job_input.get("lora_pairs", [])
     
-    # 최대 4개 LoRA까지 지원
-    lora_count = min(len(lora_pairs), 4)
-    if lora_count > len(lora_pairs):
-        logger.warning(f"LoRA 개수가 {len(lora_pairs)}개입니다. 최대 4개까지만 지원됩니다. 처음 4개만 사용합니다.")
-        lora_pairs = lora_pairs[:4]
+    # 최대 8개 LoRA까지 지원
+    if len(lora_pairs) > 8:
+        logger.warning(f"LoRA 개수가 {len(lora_pairs)}개입니다. 최대 8개까지만 지원됩니다. 처음 8개만 사용합니다.")
+        lora_pairs = lora_pairs[:8]
+    lora_count = len(lora_pairs)
 
     # LoRAファイルを先に並列ダウンロードしておく（適用ループではキャッシュヒットになる）
     prefetch_loras([
@@ -331,7 +331,7 @@ def handler(job):
         
         # 입력받은 LoRA pairs 적용 (lora_1부터 시작)
         for i, lora_pair in enumerate(lora_pairs):
-            if i < 4:  # 최대 4개까지만
+            if i < 8:  # 최대 8개까지만
                 lora_high = resolve_lora(lora_pair.get("high"))
                 lora_low = resolve_lora(lora_pair.get("low"))
                 lora_high_weight = lora_pair.get("high_weight", 1.0)
