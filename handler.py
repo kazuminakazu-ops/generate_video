@@ -329,25 +329,58 @@ def handler(job):
         # LOW LoRA 노드 (553번)
         low_lora_node_id = "553"
         
-        # 입력받은 LoRA pairs 적용 (lora_1부터 시작)
-        for i, lora_pair in enumerate(lora_pairs):
-            if i < 8:  # 최대 8개까지만
-                lora_high = resolve_lora(lora_pair.get("high"))
-                lora_low = resolve_lora(lora_pair.get("low"))
-                lora_high_weight = lora_pair.get("high_weight", 1.0)
-                lora_low_weight = lora_pair.get("low_weight", 1.0)
-                
-                # HIGH LoRA 설정 (노드 279번, lora_1부터 시작)
-                if lora_high:
-                    prompt[high_lora_node_id]["inputs"][f"lora_{i+1}"] = lora_high
-                    prompt[high_lora_node_id]["inputs"][f"strength_{i+1}"] = lora_high_weight
-                    logger.info(f"LoRA {i+1} HIGH applied to node 279: {lora_high} with weight {lora_high_weight}")
-                
-                # LOW LoRA 설정 (노드 553번, lora_1부터 시작)
-                if lora_low:
-                    prompt[low_lora_node_id]["inputs"][f"lora_{i+1}"] = lora_low
-                    prompt[low_lora_node_id]["inputs"][f"strength_{i+1}"] = lora_low_weight
-                    logger.info(f"LoRA {i+1} LOW applied to node 553: {lora_low} with weight {lora_low_weight}")
+        # WanVideoLoraSelectMulti has slots lora_0..lora_4 only, and
+        # lora_0 is taken by the model file, so pairs 1-4 go into
+        # lora_1..lora_4 of nodes 279/553. Pairs 5-8 need a second
+        # Multi node chained via prev_lora; writing lora_5..lora_8
+        # into the first node is silently ignored by ComfyUI.
+        chain_node_ids = {}
+        if lora_count > 4:
+            for side, base_id, set_id in (
+                ("HIGH", high_lora_node_id, "556"),
+                ("LOW", low_lora_node_id, "552"),
+            ):
+                chain_id = "9001" if side == "HIGH" else "9002"
+                chain_node_ids[side] = chain_id
+                prompt[chain_id] = {
+                    "class_type": "WanVideoLoraSelectMulti",
+                    "inputs": {
+                        "lora_0": "none", "strength_0": 1.0,
+                        "lora_1": "none", "strength_1": 1.0,
+                        "lora_2": "none", "strength_2": 1.0,
+                        "lora_3": "none", "strength_3": 1.0,
+                        "lora_4": "none", "strength_4": 1.0,
+                        "low_mem_load": False,
+                        "merge_loras": False,
+                        "prev_lora": [base_id, 0],
+                    },
+                }
+                # WanVideoSetLoRAs now takes the chained stack
+                prompt[set_id]["inputs"]["lora"] = [chain_id, 0]
+                logger.info(f"{side} LoRA chain node {chain_id} added (prev_lora={base_id})")
+
+        for i, lora_pair in enumerate(lora_pairs[:8]):
+            lora_high = resolve_lora(lora_pair.get("high"))
+            lora_low = resolve_lora(lora_pair.get("low"))
+            lora_high_weight = lora_pair.get("high_weight", lora_pair.get("strength", 1.0))
+            lora_low_weight = lora_pair.get("low_weight", lora_pair.get("strength", 1.0))
+
+            if i < 4:
+                high_node, high_slot = high_lora_node_id, i + 1
+                low_node, low_slot = low_lora_node_id, i + 1
+            else:
+                high_node, high_slot = chain_node_ids["HIGH"], i - 4
+                low_node, low_slot = chain_node_ids["LOW"], i - 4
+
+            if lora_high:
+                prompt[high_node]["inputs"][f"lora_{high_slot}"] = lora_high
+                prompt[high_node]["inputs"][f"strength_{high_slot}"] = lora_high_weight
+                logger.info(f"LoRA {i+1} HIGH applied to node {high_node} slot {high_slot}: {lora_high} with weight {lora_high_weight}")
+
+            if lora_low:
+                prompt[low_node]["inputs"][f"lora_{low_slot}"] = lora_low
+                prompt[low_node]["inputs"][f"strength_{low_slot}"] = lora_low_weight
+                logger.info(f"LoRA {i+1} LOW applied to node {low_node} slot {low_slot}: {lora_low} with weight {lora_low_weight}")
 
     ws_url = f"ws://{server_address}:8188/ws?clientId={client_id}"
     logger.info(f"Connecting to WebSocket: {ws_url}")
